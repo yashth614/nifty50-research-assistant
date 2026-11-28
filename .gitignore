@@ -1,0 +1,13 @@
+# data and secrets never go to GitHub
+data/
+deploy_data/
+.env
+.streamlit/secrets.toml
+# local leftovers
+backup_before_live/
+Claude outputs/
+app_old.py
+__pycache__/
+.venv/
+*.pyc
+.DS_Store

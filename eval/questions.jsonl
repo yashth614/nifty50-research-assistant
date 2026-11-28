@@ -1,0 +1,10 @@
+{"id": "own-01", "question": "What was Infosys's consolidated net profit in the latest quarter?", "gold": "", "tier": "fact", "source": "own"}
+{"id": "own-02", "question": "What was TCS's operating margin (OPM %) in FY26?", "gold": "", "tier": "fact", "source": "own"}
+{"id": "own-03", "question": "What is HDFC Bank's return on equity for FY26 and how has it changed over the last 3 years?", "gold": "", "tier": "ratio", "source": "own"}
+{"id": "own-04", "question": "What is Reliance Industries' current P/E ratio?", "gold": "", "tier": "ratio", "source": "own"}
+{"id": "own-05", "question": "Why did ITC's net profit change in the latest quarter compared with the previous quarter?", "gold": "", "tier": "why", "source": "own"}
+{"id": "own-06", "question": "What are the major risks Larsen & Toubro highlights in its latest annual report?", "gold": "", "tier": "risk", "source": "own"}
+{"id": "own-07", "question": "Which Information Technology company in the Nifty 50 has the highest ROE?", "gold": "", "tier": "comparison", "source": "own"}
+{"id": "own-08", "question": "Compare HDFC Bank and ICICI Bank on P/B, ROE and 1-year return.", "gold": "", "tier": "comparison", "source": "own"}
+{"id": "own-09", "question": "Is Maruti Suzuki trading above or below its 200-day moving average, and what is its RSI?", "gold": "", "tier": "technical", "source": "own"}
+{"id": "own-10", "question": "What dividends did Infosys announce in the last 6 months?", "gold": "", "tier": "announcement", "source": "own"}

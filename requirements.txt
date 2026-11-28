@@ -1,0 +1,15 @@
+pandas>=2.0
+numpy
+openpyxl
+nselib
+yfinance
+requests
+feedparser
+pymupdf
+rank_bm25
+sentence-transformers
+huggingface_hub
+openai>=1.30
+streamlit>=1.50
+markdown
+# datasets        # only for scripts/07_get_indfin.py — install it separately: pip install datasets
