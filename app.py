@@ -36,15 +36,23 @@ if os.getenv("APP_PASSWORD"):
 
 
 @st.cache_resource(show_spinner=False)
-def _data_ready() -> str | None:
+def _data_ready(repo: str) -> str | None:
+    # Cached per DATA_REPO value, so adding or changing the secret later triggers a fresh download attempt.
     return ensure_data(DATA_DIR)       # deployed: download research.db + index from DATA_REPO on first start
 
 
 try:
     with st.spinner("First start: downloading the research data (about 400 MB, 1–2 minutes)…"):
-        _data_ready()
+        _data_ready(os.getenv("DATA_REPO", ""))
 except Exception as ex:
     st.error(f"Could not download the data from DATA_REPO ({os.getenv('DATA_REPO')}): {str(ex)[:300]}")
+    st.stop()
+
+if not (DATA_DIR / "research.db").exists():
+    st.error("No data found. Locally: run the scripts in README → 'Load the data'. Deployed on Streamlit Cloud: "
+             "add DATA_REPO (and HF_TOKEN for a private dataset) under Manage app → Settings → Secrets, "
+             "then Reboot app. Secrets seen by the app: "
+             + (", ".join(k for k in ("LLM_API_KEY", "DATA_REPO", "HF_TOKEN", "APP_PASSWORD") if os.getenv(k)) or "none"))
     st.stop()
 
 
