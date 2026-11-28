@@ -35,9 +35,19 @@ def ensure_data(data_dir: Path) -> str | None:
     repo = os.getenv("DATA_REPO", "").strip()
     if not repo or not missing(data_dir):
         return None
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import hf_hub_download
 
-    snapshot_download(repo_id=repo, repo_type="dataset", local_dir=str(data_dir),
-                      token=os.getenv("HF_TOKEN") or None,
-                      allow_patterns=["research.db", "companies.csv", "index/chunks.db", "index/embeddings.npy"])
+    token = os.getenv("HF_TOKEN") or None
+    for name in ("research.db", "index/chunks.db", "index/embeddings.npy", "companies.csv"):
+        if (data_dir / name).exists():
+            continue
+        try:                       # one file at a time, so a wrong name or a missing permission gives a clear error
+            hf_hub_download(repo_id=repo, filename=name, repo_type="dataset", local_dir=str(data_dir), token=token)
+        except Exception as ex:
+            if name == "companies.csv":
+                continue           # optional
+            raise RuntimeError(f"{name}: {type(ex).__name__}: {str(ex)[:250]}") from ex
+    still = missing(data_dir)
+    if still:
+        raise RuntimeError(f"downloaded, but these files are still missing in {data_dir}: {still}")
     return repo
