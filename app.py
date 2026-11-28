@@ -13,7 +13,7 @@ import pandas as pd
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from src.bootstrap import ensure_data, secrets_to_env  # noqa: E402
+from src.bootstrap import ensure_data, missing, secrets_to_env  # noqa: E402
 
 secrets_to_env()                       # Streamlit Cloud "Secrets" → environment variables, before config is read
 from config import DATA_DIR, INDEX_DIR, LIVE_DATA, LIVE_TTL_MIN, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, REPORT_DIR, UNIVERSE_NAME  # noqa: E402
@@ -35,15 +35,10 @@ if os.getenv("APP_PASSWORD"):
         st.stop()
 
 
-@st.cache_resource(show_spinner=False)
-def _data_ready(repo: str) -> str | None:
-    # Cached per DATA_REPO value, so adding or changing the secret later triggers a fresh download attempt.
-    return ensure_data(DATA_DIR)       # deployed: download research.db + index from DATA_REPO on first start
-
-
-try:
-    with st.spinner("First start: downloading the research data (about 400 MB, 1–2 minutes)…"):
-        _data_ready(os.getenv("DATA_REPO", ""))
+try:                                   # deployed: download research.db + index from DATA_REPO on first start
+    if missing(DATA_DIR) and os.getenv("DATA_REPO"):
+        with st.spinner("First start: downloading the research data (about 400 MB, 1–2 minutes)…"):
+            ensure_data(DATA_DIR)
 except Exception as ex:
     st.error(f"Could not download the data from DATA_REPO ({os.getenv('DATA_REPO')}): {str(ex)[:300]}")
     st.stop()

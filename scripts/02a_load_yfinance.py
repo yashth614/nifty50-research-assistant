@@ -6,6 +6,10 @@ Run:  python scripts/02a_load_yfinance.py            (all companies, ~3–5 min)
 Yahoo re-labels statements into its own line items, so we map them to the ones the ratio code uses and convert
 ₹ to ₹ crore (÷ 10^7). Rows are tagged source='Yahoo Finance'; NSE XBRL and Screener figures take priority for
 the same period (config.FIN_SOURCE_PRIORITY), so Yahoo mainly fills gaps.
+
+Currency: Yahoo reports some companies in US dollars (Infosys files its main accounts in USD). The loader reads
+Yahoo's `financialCurrency`; if it is not INR, every money figure is converted at that currency's rate to the rupee
+on the period-end date (Yahoo series e.g. USDINR=X). Share counts are not converted.
 """
 import sys
 import time
@@ -75,10 +79,36 @@ def to_rows(symbol: str, section: str, wide: pd.DataFrame) -> list[tuple]:
     return rows
 
 
+def fx_to_inr(currency: str, dates: list[str]) -> dict[str, float]:
+    """Rate (₹ per 1 unit of `currency`) on or just before each date."""
+    import yfinance as yf
+
+    start = (pd.Timestamp(min(dates)) - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
+    h = yf.Ticker(f"{currency}INR=X").history(start=start, auto_adjust=False)["Close"].dropna()
+    if h.empty:
+        raise RuntimeError(f"no {currency}INR exchange rates from Yahoo")
+    h.index = pd.to_datetime(h.index).tz_localize(None)
+    return {d: float(h[h.index <= pd.Timestamp(d)].iloc[-1]) if (h.index <= pd.Timestamp(d)).any() else float(h.iloc[0])
+            for d in set(dates)}
+
+
+def to_inr(rows: list[tuple], currency: str, rates: dict[str, float] | None = None) -> list[tuple]:
+    """Convert money figures from `currency` to ₹ at each period-end rate; share counts stay as they are."""
+    if not currency or currency.upper() == "INR" or not rows:
+        return rows
+    rates = rates or fx_to_inr(currency.upper(), [r[3] for r in rows])
+    keep = {"Adjusted Equity Shares in Cr"}
+    return [r if r[2] in keep else (r[0], r[1], r[2], r[3], r[4] * rates[r[3]], r[5]) for r in rows]
+
+
 def load_symbol(symbol: str, yahoo: str) -> list[tuple]:
     import yfinance as yf
 
     t = yf.Ticker(yahoo)
+    try:
+        currency = (t.info or {}).get("financialCurrency") or "INR"
+    except Exception:
+        currency = "INR"
     rows = []
     for section, stmt in (("annual_pl", t.income_stmt), ("quarterly", t.quarterly_income_stmt)):
         rows += to_rows(symbol, section, pick(stmt, INCOME))
@@ -101,7 +131,9 @@ def load_symbol(symbol: str, yahoo: str) -> list[tuple]:
             rows += to_rows(symbol, "annual_pl", pd.DataFrame({"Dividend Amount": c.loc["_dividends"].abs()}).T)
             c = c.drop(index="_dividends")
         rows += to_rows(symbol, "cash_flow", c)
-    return rows
+    if currency.upper() != "INR":
+        print(f"   {symbol}: Yahoo reports in {currency} → converting to ₹ at period-end exchange rates")
+    return to_inr(rows, currency)
 
 
 def main():
