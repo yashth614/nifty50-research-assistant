@@ -75,5 +75,15 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "gpt-5-nano")
 
+# Multimodal indexing (scripts/06_build_index.py): tables, OCR of scanned pages, and chart/slide descriptions.
+# The vision step calls an image-capable model (OpenAI gpt-5-nano accepts images; Groq gpt-oss does not).
+VISION_BASE_URL = os.getenv("VISION_BASE_URL", LLM_BASE_URL)
+VISION_API_KEY = os.getenv("VISION_API_KEY", LLM_API_KEY)
+VISION_MODEL = os.getenv("VISION_MODEL", LLM_MODEL)
+VISION_DOC_TYPES = [x.strip() for x in os.getenv("VISION_DOC_TYPES", "presentation").split(",") if x.strip()]
+VISION_MAX_PAGES = int(os.getenv("VISION_MAX_PAGES", "40"))   # per document, to cap API cost
+OCR_LANG = os.getenv("OCR_LANG", "eng")
+INDEX_WORKERS = int(os.getenv("INDEX_WORKERS", "0"))           # 0 = one per CPU core minus one
+
 for _d in (DATA_DIR, DOC_DIR, XBRL_DIR, SCREENER_DIR, INDEX_DIR, REPORT_DIR):
     _d.mkdir(parents=True, exist_ok=True)

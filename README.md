@@ -1,5 +1,9 @@
 # Nifty 50 AI Stock Research Assistant (Project 3 POC)
 
+[![Open the live app](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://nifty50-research-assistant-peizc8p9xrzjhdxcedimde.streamlit.app)
+
+**Live app:** https://nifty50-research-assistant-peizc8p9xrzjhdxcedimde.streamlit.app (password protected — ask the author for access)
+
 An LLM + RAG research assistant for **all Nifty 50 companies**, with a **chatbot**, a **research dashboard**,
 a **peer-comparison** view and **report generation**. Numbers come from structured data and are computed in Python;
 explanations come from each company's own filings; every answer cites its sources, and numbers that aren't in the
@@ -79,6 +83,26 @@ Rebuild the index (`06`) after adding documents.
 and save the files by hand — announcements CSV → `data/announcements/<SYMBOL>.csv`, XBRL files → `data/xbrl/`
 (each file names its company, so they are sorted automatically), documents → `data/docs/<SYMBOL>/` named like
 `concall_Q2FY27.pdf`, `results_Q2FY27.pdf`, `annual_report_FY26.pdf`.
+
+## Multimodal indexing: tables, scanned pages, charts
+
+Plain PDF text extraction loses tables (numbers lose their row and column), scanned pages (no text layer) and charts or slide layouts (images and vector drawings). `scripts/06_build_index.py` now adds three kinds of chunks, each cited with its own location:
+
+| Kind | How | Location in citations | Cost |
+|---|---|---|---|
+| `table` | PyMuPDF `find_tables()` on number-heavy pages, stored as a Markdown table | `p.12 table 1` | free |
+| `ocr` | Pages with no text layer are read by Tesseract (`brew install tesseract`); without it, by the vision model when `--vision` is on | `p.5 OCR` | free with Tesseract |
+| `visual` | Pages with images or drawings are rendered to PNG and described by an image-capable LLM (numbers, labels, trends) | `p.7 visual` | API calls, only with `--vision` |
+
+```zsh
+python scripts/06_build_index.py                      # text + tables + OCR (free)
+python scripts/06_build_index.py --vision INFY TCS    # add chart/slide descriptions for two companies, keep the rest
+python scripts/06_build_index.py --vision             # all companies (try a few first to see the cost)
+```
+
+Indexing uses every CPU core but one. If a rebuild covered only some companies, `python scripts/06c_merge_index.py` takes the other companies back from the last uploaded index (`deploy_data/index`). A full rebuild refuses to run when it would drop companies that have no PDFs in `data/docs`.
+
+The vision step uses `VISION_MODEL` (default: your `LLM_MODEL`; it must accept images — OpenAI `gpt-5-nano` does, Groq `gpt-oss` does not), only for `VISION_DOC_TYPES` (default `presentation`), at most `VISION_MAX_PAGES` pages per document (default 40). Every description is cached in `data/index/vision_cache.jsonl`, so later rebuilds — with or without `--vision` — reuse it at no cost. After rebuilding, run `scripts/08_prepare_deploy.py --upload …` to update the live app.
 
 ## The app
 

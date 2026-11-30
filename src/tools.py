@@ -240,7 +240,9 @@ TOOLS = [
         {"company": COMPANY, "start_date": {"type": "string", "description": "YYYY-MM-DD"},
          "end_date": {"type": "string"}}, ["company"]),
     _fn("search_documents", "Search filings: annual reports (strategy, MD&A, risk factors), results, press releases, "
-        "investor presentations, earnings-call transcripts. Give company to search one company; omit it to search all.",
+        "investor presentations, earnings-call transcripts. Results include plain text, tables kept as Markdown "
+        "(source label 'table'), scanned pages read by OCR ('OCR') and descriptions of charts and slides ('visual'). "
+        "Give company to search one company; omit it to search all.",
         {"query": {"type": "string"}, "company": COMPANY, "doc_type": {"type": "string", "enum": DOC_TYPES},
          "period": {"type": "string", "description": "e.g. 'Q2FY27' or 'FY26'"}, "k": {"type": "integer"}}, ["query"]),
     _fn("get_announcements", "Recent NSE corporate announcements (results, board meetings, dividends, acquisitions, "

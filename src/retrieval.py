@@ -6,13 +6,14 @@ companies (05b) and anything you add. The folder gives the company; the file nam
 Every chunk carries symbol, type and period, which become search filters and citations.
 """
 import json
+import os
 import re
 from html.parser import HTMLParser
 from pathlib import Path
 
 import numpy as np
 
-from config import CHUNK_OVERLAP, CHUNK_WORDS, DOC_DIR, EMBED_MODEL, INDEX_DIR
+from config import INDEX_WORKERS, CHUNK_OVERLAP, CHUNK_WORDS, DOC_DIR, EMBED_MODEL, INDEX_DIR
 
 DOC_TYPES = ["annual_report", "results", "press_release", "presentation", "concall", "press_conference", "other"]
 NAME_RE = re.compile(r"^(annual_report|press_release|press_conference|presentation|concall|results)[_-]?((?:q[1-4])?fy\d{2})?")
@@ -93,7 +94,7 @@ def _windows(words: list[str]):
             break
 
 
-def _chunk(path: Path, text: str, loc: str, section: str | None, url: str | None) -> dict:
+def _chunk(path: Path, text: str, loc: str, section: str | None, url: str | None, kind: str = "text") -> dict:
     from src import universe
 
     symbol = path.parent.name.upper()
@@ -101,20 +102,52 @@ def _chunk(path: Path, text: str, loc: str, section: str | None, url: str | None
     name = universe.get(symbol)["short"]
     header = f"{name} ({symbol}) | {doc_type} {period or ''} | {path.name} {loc}" + (f" | {section}" if section else "")
     return {"symbol": symbol, "file": path.name, "doc_type": doc_type, "period": period, "loc": loc,
-            "section": section, "url": url, "text": text, "index_text": f"{header}\n{text}"}
+            "section": section, "url": url, "kind": kind, "text": text, "index_text": f"{header}\n{text}"}
 
 
-def pdf_chunks(path: Path, url: str | None = None):
-    """~CHUNK_WORDS-word chunks page by page, so every chunk has an exact page number."""
-    import fitz  # PyMuPDF
+def pdf_chunks(path: Path, url: str | None = None, opts: dict | None = None):
+    """Chunks page by page, so every chunk has an exact page number. Besides plain text (kind 'text'), with `opts`:
+    tables=True  → each table on a number-heavy page as a Markdown table   (kind 'table',  loc 'p.12 table 1')
+    ocr=True     → pages with no text layer are OCR'd (Tesseract, else the vision model)   (kind 'ocr', 'p.5 OCR')
+    vision=Vision → charts/slides described by an image-capable LLM, for VISION_DOC_TYPES (kind 'visual', 'p.7 visual')
+    """
+    try:
+        import pymupdf as fitz
+    except ImportError:
+        import fitz  # older PyMuPDF
+    from src import multimodal as mm
 
+    opts = opts or {}
+    vision = opts.get("vision")
+    doc_type, _ = parse_name(path.stem)
+    use_vision = vision is not None and mm.wants_vision(doc_type)
+    stats = opts.setdefault("stats", {"table": 0, "ocr": 0, "visual": 0})
+    described = 0
     with fitz.open(path) as doc:
         for pno, page in enumerate(doc, start=1):
-            words = page.get_text("text").split()
-            if len(words) < 30:            # cover pages, blank pages, pure images
-                continue
-            for text in _windows(words):
-                yield _chunk(path, text, f"p.{pno}", None, url)
+            raw = page.get_text("text")
+            words = raw.split()
+            kind, loc = "text", f"p.{pno}"
+            if len(words) < 30 and opts.get("ocr") and page.get_images(full=False):
+                ocr = mm.ocr_tesseract(page)                       # a scanned page: picture of text
+                if (not ocr or len(ocr.split()) < 30) and use_vision:
+                    ocr = vision.transcribe(page)
+                if ocr and len(ocr.split()) >= 30:
+                    words, kind, loc = ocr.split(), "ocr", f"p.{pno} OCR"
+                    stats["ocr"] += 1
+            if len(words) >= 30:                                   # cover pages, blank pages, pure images skipped
+                for text in _windows(words):
+                    yield _chunk(path, text, loc, None, url, kind)
+            if opts.get("tables") and kind == "text" and mm.looks_numeric(raw):
+                for k, md in enumerate(mm.page_tables(page), start=1):
+                    stats["table"] += 1
+                    yield _chunk(path, md, f"p.{pno} table {k}", None, url, "table")
+            if use_vision and described < mm.VISION_MAX_PAGES and mm.has_visuals(page):
+                described += 1
+                desc = vision.describe(page, doc_type)
+                if desc:
+                    stats["visual"] += 1
+                    yield _chunk(path, desc, f"p.{pno} visual", None, url, "visual")
 
 
 def html_chunks(path: Path, url: str | None = None):
@@ -139,43 +172,138 @@ def html_chunks(path: Path, url: str | None = None):
         yield _chunk(path, " ".join(buf), f"part {part}", buf_section, url)
 
 
-def build_index(doc_dir: Path = DOC_DIR, embed: bool = True) -> int:
+def _extract_one(args):
+    """Worker process: chunks and stats for one document (no new vision calls; cached descriptions are reused)."""
+    path, url, tables, ocr, use_cache = args
+    from src.multimodal import Vision
+
+    opts = {"tables": tables, "ocr": ocr, "vision": Vision(enabled=False) if use_cache else None,
+            "stats": {"table": 0, "ocr": 0, "visual": 0}}
+    try:
+        new = list(pdf_chunks(path, url, opts) if path.suffix.lower() == ".pdf" else html_chunks(path, url))
+    except Exception as ex:
+        return path, ex, opts["stats"]
+    return path, new, opts["stats"]
+
+
+def _parallel_extract(files, urls, tables, ocr, use_cache, workers) -> dict:
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+
+    out = {}
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        futs = [pool.submit(_extract_one, (p, urls[p], tables, ocr, use_cache)) for p in files]
+        for done, fut in enumerate(as_completed(futs), 1):
+            path, new, st = fut.result()
+            out[path] = (new, st)
+            print(f"  extracted {done}/{len(files)}: {path.parent.name}/{path.name}" + " " * 20, end="\r", flush=True)
+    print()
+    return out
+
+
+def build_index(doc_dir: Path = DOC_DIR, embed: bool = True, tables: bool = True, ocr: bool = True,
+                vision: bool = False, symbols: list[str] | None = None, force: bool = False) -> int:
+    """Chunk every document and embed the chunks. tables/ocr/vision: see pdf_chunks (vision costs API calls)."""
+    from src.multimodal import CACHE_PATH, Vision
+
     files = sorted(p for p in doc_dir.glob("*/*") if p.suffix.lower() in DOC_EXTS)
+    if symbols:
+        files = [p for p in files if p.parent.name.upper() in {s.upper() for s in symbols}]
     if not files:
         raise FileNotFoundError(f"No documents in {doc_dir}/<SYMBOL>/ — run scripts/05_download_documents.py first")
+    jsonl_now = INDEX_DIR / "chunks.jsonl"
+    if not symbols and not force and jsonl_now.exists():
+        # Safety: a full rebuild replaces the whole index. Refuse if that would silently drop companies whose PDFs
+        # are no longer in data/docs (e.g. deleted to save space, or a download that NSE blocked).
+        indexed = {json.loads(line).get("symbol") for line in jsonl_now.open(encoding="utf-8")}
+        with_docs = {p.parent.name.upper() for p in files}
+        lost = sorted(indexed - with_docs)
+        if lost:
+            raise SystemExit(
+                f"Stopped: a full rebuild would remove {len(lost)} companies that have no PDFs in data/docs "
+                f"({', '.join(lost[:8])}{' …' if len(lost) > 8 else ''}).\n"
+                f"Rebuild only the companies you have, e.g.: python scripts/06_build_index.py "
+                f"{' '.join(sorted(with_docs)[:3])} …\nor add --force to rebuild with only these {len(with_docs)}.")
+    # Without --vision, chart descriptions already in the cache are still reused (free); no new API calls are made.
+    v = Vision(enabled=vision) if (vision or CACHE_PATH.exists()) else None
+    if vision and not v.enabled:
+        print("  ! --vision needs VISION_API_KEY (or LLM_API_KEY) in .env; only cached descriptions will be used")
+    opts = {"tables": tables, "ocr": ocr, "vision": v, "stats": {"table": 0, "ocr": 0, "visual": 0}}
     chunks, per_symbol, manifests = [], {}, {}
+    urls = {}
     for p in files:
+        manifest = manifests.setdefault(p.parent.name.upper(), load_manifest(p.parent))
+        urls[p] = manifest.get(p.name)
+    workers = INDEX_WORKERS or max(1, (os.cpu_count() or 2) - 1)
+    if not vision and workers > 1 and len(files) > 1:
+        # No new vision calls → documents are independent: process them on several CPU cores at once.
+        # (Cached chart descriptions are still read inside each worker; nothing is written to the cache.)
+        print(f"  using {workers} CPU workers")
+        results = _parallel_extract(files, urls, tables, ocr, CACHE_PATH.exists(), workers)
+    else:
+        results = None
+    for n, p in enumerate(files, 1):
         sym = p.parent.name.upper()
-        manifest = manifests.setdefault(sym, load_manifest(p.parent))
-        maker = pdf_chunks if p.suffix.lower() == ".pdf" else html_chunks
+        print(f"  [{n}/{len(files)}] {sym}/{p.name}", end="\r", flush=True)
         try:
-            new = list(maker(p, manifest.get(p.name)))
+            if results is not None:
+                new, st = results[p]
+                if isinstance(new, Exception):
+                    raise new
+                for k in opts["stats"]:
+                    opts["stats"][k] += st.get(k, 0)
+            else:
+                new = list(pdf_chunks(p, urls[p], opts) if p.suffix.lower() == ".pdf" else html_chunks(p, urls[p]))
         except Exception as ex:                   # a damaged PDF shouldn't stop the whole index
             print(f"  ✗ {sym}/{p.name}: {ex}")
             continue
         chunks.extend(new)
         per_symbol[sym] = per_symbol.get(sym, 0) + len(new)
+    print(" " * 80, end="\r")
     for sym, n in sorted(per_symbol.items()):
         print(f"  {sym}: {n} chunks")
+    st = opts["stats"]
+    print(f"  extra chunks: {st['table']} tables, {st['ocr']} OCR pages, {st['visual']} chart/slide descriptions"
+          + (f" — {v.summary()}" if v and (v.calls or v.cached or v.errors) else ""))
+    emb_path, jsonl = INDEX_DIR / "embeddings.npy", INDEX_DIR / "chunks.jsonl"
+    keep, keep_emb = [], None
+    if symbols and jsonl.exists():
+        # Only some companies were rebuilt: keep every other company's chunks (and their vectors) unchanged.
+        wanted = {s.upper() for s in symbols}
+        old = [json.loads(line) for line in jsonl.open(encoding="utf-8")]
+        rows = [i for i, c in enumerate(old) if c.get("symbol") not in wanted]
+        keep = [old[i] for i in rows]
+        if embed and emb_path.exists():
+            old_emb = np.load(emb_path, mmap_mode="r")
+            if old_emb.shape[0] == len(old):
+                keep_emb = np.asarray(old_emb[rows])
+        print(f"  kept {len(keep):,} chunks of other companies; rebuilt {len(chunks):,} for {', '.join(sorted(wanted))}")
+    new_chunks = chunks
+    chunks = keep + new_chunks
     for i, c in enumerate(chunks):
         c["id"] = i
-    with (INDEX_DIR / "chunks.jsonl").open("w", encoding="utf-8") as f:
-        for c in chunks:
-            f.write(json.dumps(c, ensure_ascii=False) + "\n")
-    emb_path = INDEX_DIR / "embeddings.npy"
     if embed:
         from sentence_transformers import SentenceTransformer
 
         model = SentenceTransformer(EMBED_MODEL)
-        emb = model.encode([c["index_text"] for c in chunks], batch_size=64,
-                           normalize_embeddings=True, show_progress_bar=True)
-        np.save(emb_path, emb.astype(np.float32))
+        todo = new_chunks if keep_emb is not None else chunks
+        emb = model.encode([c["index_text"] for c in todo], batch_size=64,
+                           normalize_embeddings=True, show_progress_bar=True).astype(np.float32)
+        if keep_emb is not None:
+            emb = np.vstack([keep_emb.astype(np.float32), emb]) if len(keep_emb) else emb
+        np.save(emb_path, emb)
     elif emb_path.exists():
         emb_path.unlink()
+    with jsonl.open("w", encoding="utf-8") as f:
+        for c in chunks:
+            f.write(json.dumps(c, ensure_ascii=False) + "\n")
+    db = INDEX_DIR / "chunks.db"
+    if db.exists():                      # a stale SQLite copy would shadow the new index; 08_prepare_deploy remakes it
+        db.unlink()
     return len(chunks)
 
 
-CHUNK_FIELDS = ("symbol", "file", "doc_type", "period", "loc", "section", "url", "page", "text", "index_text")
+CHUNK_FIELDS = ("symbol", "file", "doc_type", "period", "loc", "section", "url", "page", "kind", "text",
+                "index_text")
 
 
 def export_sqlite(jsonl_path: Path | None = None, db_path: Path | None = None) -> int:
